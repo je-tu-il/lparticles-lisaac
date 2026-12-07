@@ -1,0 +1,91 @@
+Header
+  - name := Part_worker
+/*
+  Active object worker for parallel AVX2 particle physics simulation (-cop).
+*/
+  - include := `
+#ifdef __AVX2__
+#include <immintrin.h>
+#endif
+#include <stddef.h>
+
+static void lpart_step_slice(int i0, int i1, int frames, float *px, float *py, float *vx, float *vy) {
+  const float dt = 0.016f;
+  const float grav = -9.81f * dt;
+  const float damp = -0.85f;
+  const float w = 1920.0f, h = 1080.0f;
+
+  for (int f = 0; f < frames; f++) {
+#ifdef __AVX2__
+    const __m256 v_dt = _mm256_set1_ps(dt);
+    const __m256 v_grav = _mm256_set1_ps(grav);
+    const __m256 v_damp = _mm256_set1_ps(damp);
+    const __m256 v_zero = _mm256_setzero_ps();
+    const __m256 v_w = _mm256_set1_ps(w);
+    const __m256 v_h = _mm256_set1_ps(h);
+
+    int i = i0;
+    for (; i + 7 < i1; i += 8) {
+      __m256 x = _mm256_loadu_ps(px + i);
+      __m256 y = _mm256_loadu_ps(py + i);
+      __m256 ux = _mm256_loadu_ps(vx + i);
+      __m256 uy = _mm256_loadu_ps(vy + i);
+
+      uy = _mm256_add_ps(uy, v_grav);
+      x = _mm256_fmadd_ps(ux, v_dt, x);
+      y = _mm256_fmadd_ps(uy, v_dt, y);
+
+      // Bounce X
+      __m256 lx = _mm256_cmp_ps(x, v_zero, _CMP_LT_OQ);
+      __m256 gx = _mm256_cmp_ps(x, v_w, _CMP_GT_OQ);
+      __m256 bx = _mm256_or_ps(lx, gx);
+      ux = _mm256_blendv_ps(ux, _mm256_mul_ps(ux, v_damp), bx);
+      x = _mm256_max_ps(v_zero, _mm256_min_ps(v_w, x));
+
+      // Bounce Y
+      __m256 ly = _mm256_cmp_ps(y, v_zero, _CMP_LT_OQ);
+      __m256 gy = _mm256_cmp_ps(y, v_h, _CMP_GT_OQ);
+      __m256 by = _mm256_or_ps(ly, gy);
+      uy = _mm256_blendv_ps(uy, _mm256_mul_ps(uy, v_damp), by);
+      y = _mm256_max_ps(v_zero, _mm256_min_ps(v_h, y));
+
+      _mm256_storeu_ps(px + i, x);
+      _mm256_storeu_ps(py + i, y);
+      _mm256_storeu_ps(vx + i, ux);
+      _mm256_storeu_ps(vy + i, uy);
+    }
+    for (; i < i1; i++) {
+      vy[i] += grav;
+      px[i] += vx[i] * dt;
+      py[i] += vy[i] * dt;
+      if (px[i] < 0.0f) { px[i] = 0.0f; vx[i] *= damp; }
+      else if (px[i] > w) { px[i] = w; vx[i] *= damp; }
+      if (py[i] < 0.0f) { py[i] = 0.0f; vy[i] *= damp; }
+      else if (py[i] > h) { py[i] = h; vy[i] *= damp; }
+    }
+#else
+    for (int i = i0; i < i1; i++) {
+      vy[i] += grav;
+      px[i] += vx[i] * dt;
+      py[i] += vy[i] * dt;
+      if (px[i] < 0.0f) { px[i] = 0.0f; vx[i] *= damp; }
+      else if (px[i] > w) { px[i] = w; vx[i] *= damp; }
+      if (py[i] < 0.0f) { py[i] = 0.0f; vy[i] *= damp; }
+      else if (py[i] > h) { py[i] = h; vy[i] *= damp; }
+    }
+#endif
+  }
+}
+`;
+
+Inherit
+  - parent_clone:Clone := Clone
+
+Public
+
+  - new:Self <- clone
+
+  - simulate (i0, i1, frames:Int) px x_ptr:Pointer py y_ptr:Pointer vx vx_ptr:Pointer vy vy_ptr:Pointer reply red:Part_reducer <-
+  ( `lpart_step_slice((int)@i0, (int)@i1, (int)@frames, (float*)@x_ptr, (float*)@y_ptr, (float*)@vx_ptr, (float*)@vy_ptr)`
+    red.done
+  )

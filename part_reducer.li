@@ -1,0 +1,53 @@
+Header
+  - name := Part_reducer
+/*
+  Active object that collects frame completion from Part_workers.
+*/
+  - include := `
+#include <stdio.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+`;
+
+Inherit
+  - parent_clone:Clone := Clone
+
+Private
+
+  + remaining:Int
+  + n_part:Int
+  + frames:Int
+  + t_start:Real64
+
+Public
+
+  - new:Self <- clone
+
+  - init (workers, n, f:Int) start ts:Real64 <-
+  ( remaining := workers
+    n_part := n
+    frames := f
+    t_start := ts
+  )
+
+  - done <-
+  ( + ts:Real64
+    + n, f:Int
+    remaining := remaining - 1
+    if (remaining = 0) then {
+      ts := t_start
+      n := n_part
+      f := frames
+      `
+      LARGE_INTEGER freq, now;
+      QueryPerformanceFrequency(&freq);
+      QueryPerformanceCounter(&now);
+      double dt = ((double)now.QuadPart / (double)freq.QuadPart) - @ts;
+      double fps = (double)@f / dt;
+      printf("lparticles (%d particles, %d frames, 8 COP workers + AVX2): %.2f ms total -> %.1f FPS (%.3f ms/frame)\n",
+             (int)@n, (int)@f, dt * 1000.0, fps, (dt * 1000.0) / (double)@f);
+      `
+    }
+  )

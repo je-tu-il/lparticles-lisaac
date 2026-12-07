@@ -1,0 +1,67 @@
+Header
+  + name := Lparticles
+/*
+  lparticles - 100,000-particle real-time AVX2+FMA physics simulation in LisaacOmega (-cop).
+  Usage: lparticles [num_particles] [frames]
+*/
+  - include := `
+#include <stdlib.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+`;
+
+Insert
+  - parent_system_io:System_io := System_io
+
+Public
+
+  - main <-
+  ( + n, frames, workers, slice, i0, i1:Int
+    + x_ptr, y_ptr, vx_ptr, vy_ptr:Pointer
+    + t_start:Real64
+    + red:Part_reducer
+    + w:Part_worker
+    + ws:Array Part_worker
+    n := 100_000
+    frames := 600
+    if (Command_args.upper >= 1) then { n := Command_args.at 1.to_int; }
+    if (Command_args.upper >= 2) then { frames := Command_args.at 2.to_int; }
+    workers := 8
+    ws := Array Part_worker.create_with_capacity workers
+    from 0 to (workers - 1) do { k:Int
+      ws.add_last (Part_worker.new)
+    }
+    `
+    size_t bytes = (size_t)@n * sizeof(float);
+    float *px = (float*)_aligned_malloc(bytes, 32);
+    float *py = (float*)_aligned_malloc(bytes, 32);
+    float *vx = (float*)_aligned_malloc(bytes, 32);
+    float *vy = (float*)_aligned_malloc(bytes, 32);
+    for (int i = 0; i < @n; i++) {
+      px[i] = (float)(i % 1920);
+      py[i] = (float)((i * 7) % 1080);
+      vx[i] = (float)((i % 200) - 100);
+      vy[i] = (float)(((i * 3) % 200) - 100);
+    }
+    LARGE_INTEGER freq, now;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&now);
+    double ts = (double)now.QuadPart / (double)freq.QuadPart;
+    `
+    x_ptr := `(void*)px`:(Pointer)
+    y_ptr := `(void*)py`:(Pointer)
+    vx_ptr := `(void*)vx`:(Pointer)
+    vy_ptr := `(void*)vy`:(Pointer)
+    t_start := `ts`:(Real64)
+    red := Part_reducer.new
+    red.init (workers, n, frames) start t_start
+    slice := n / workers
+    from 0 to (workers - 1) do { k:Int
+      i0 := k * slice
+      if (k = workers - 1) then { i1 := n; } else { i1 := (k + 1) * slice; }
+      w := ws.at k
+      w.simulate (i0, i1, frames) px x_ptr py y_ptr vx vx_ptr vy vy_ptr reply red
+    }
+  )
